@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: transaction-api
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+  info:
+    build:
+      enabled: true
+    env:
+      enabled: true
+
+info:
+  app:
+    name: ${spring.application.name}
+    description: Fintech Transaction API - DevOps Challenge
+    team: DevOps Engineering
+
+# Configurações de negócio lidas de variáveis de ambiente
+# No ECS, essas variáveis são injetadas via SSM Parameter Store
+app:
+  transaction:
+    max-amount: ${APP_TRANSACTION_MAX_AMOUNT:100000.00}
+  feature:
+    fraud-check-enabled: ${APP_FEATURE_FRAUD_CHECK_ENABLED:false}
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
+  level:
+    com.fintech: INFO
+    root: WARN

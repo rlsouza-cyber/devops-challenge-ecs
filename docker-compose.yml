@@ -1,0 +1,24 @@
+# docker-compose.yml — Demo local (sem AWS)
+# Simula o ambiente ECS Fargate localmente
+# Uso: docker-compose up --build
+
+services:
+  transaction-api:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: fintech-transaction-api
+    ports:
+      - "8080:8080"
+    environment:
+      # Simula as variáveis que no ECS vêm do SSM Parameter Store
+      APP_TRANSACTION_MAX_AMOUNT: "50000.00"
+      APP_FEATURE_FRAUD_CHECK_ENABLED: "false"
+      SPRING_PROFILES_ACTIVE: "local"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
