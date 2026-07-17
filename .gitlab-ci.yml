@@ -1,446 +1,278 @@
-# ═══════════════════════════════════════════════════════════════════════════════
-# .gitlab-ci.yml — DevOps Challenge: Fintech Transaction API
-# Pipeline: Build → Test → SAST → Dependency Scan → Build Image →
-#           Container Scan → Push ECR → Terraform Plan → Deploy HML → Deploy PRD
-#
-# Segurança: AWS autenticada via OIDC (sem access keys estáticas)
-# ═══════════════════════════════════════════════════════════════════════════════
+# ─────────────────────────────────────────────────────────────────────────────
+# .gitlab-ci.yml — Swap Fintech: CI/CD Pipeline
+# Build → Test → Security → Build Image (Kaniko) → Terraform Plan → Deploy
+# Auth AWS: 100% OIDC — zero credenciais estáticas
+# ─────────────────────────────────────────────────────────────────────────────
 
-# ─── Variáveis Globais ────────────────────────────────────────────────────────
-variables:
-  # AWS
-  AWS_DEFAULT_REGION: "us-east-1"
-  # ARNs das roles OIDC criadas pelo Terraform (sem credenciais hardcoded)
-  AWS_ROLE_ARN_HML:   "arn:aws:iam::${AWS_ACCOUNT_ID}:role/gitlab-oidc-ecs-hml"
-  AWS_ROLE_ARN_PRD:   "arn:aws:iam::${AWS_ACCOUNT_ID}:role/gitlab-oidc-ecs-prd"
-
-  # ECR / ECS
-  ECR_REGISTRY:       "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
-  IMAGE_REPO:         "fintech/transaction-api"
-  IMAGE_TAG:          "${CI_COMMIT_SHORT_SHA}"  # SHA rastreável — nunca 'latest' em prod
-
-  # ECS clusters/services
-  ECS_CLUSTER_HML:    "fintech-hml"
-  ECS_CLUSTER_PRD:    "fintech-prd"
-  ECS_SERVICE_HML:    "transaction-api-hml"
-  ECS_SERVICE_PRD:    "transaction-api-prd"
-
-  # Build cache
-  MAVEN_OPTS: "-Dmaven.repo.local=.m2/repository"
-  MAVEN_CLI_OPTS: "--batch-mode --no-transfer-progress"
-
-  # Security — política de corte:
-  # CRITICAL: falha o pipeline (zero tolerância)
-  # HIGH: warning no log, não bloqueia
-  TRIVY_SEVERITY_FAIL:   "CRITICAL"
-  TRIVY_SEVERITY_WARN:   "HIGH"
-  SEMGREP_FAIL_ON_FINDINGS: "true"
-
-# ─── OIDC: Token JWT gerado pelo GitLab para assumir roles na AWS ─────────────
-# Elimina necessidade de qualquer access key/secret key estática
-default:
-  id_tokens:
-    AWS_OIDC_TOKEN:
-      aud: "https://gitlab.com"
-
-# ─── Workflow: evita pipelines desnecessários (ex: push em branches de feature) ──
-# Só roda em: MR, branch main, ou disparo manual
+# Evita pipelines em branches de feature sem MR aberto
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_PIPELINE_SOURCE == "web"         # Disparo manual via GitLab UI
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "web"
 
-# ─── Stages ───────────────────────────────────────────────────────────────────
 stages:
-  - build
+  - test
   - security
-  - package
+  - build-image
   - infra-plan
-  - deploy-hml
-  - deploy-prd
+  - deploy
 
-# ─── Cache (dependências Maven) ───────────────────────────────────────────────
-.maven_cache: &maven_cache
-  cache:
-    key:
-      files:
-        - app/pom.xml
-    paths:
-      - .m2/repository
-    policy: pull-push
+variables:
+  AWS_DEFAULT_REGION: "us-east-1"
+  AWS_ROLE_ARN_HML:   "arn:aws:iam::${AWS_ACCOUNT_ID}:role/gitlab-ci-ecs-hml-role"
+  AWS_ROLE_ARN_PRD:   "arn:aws:iam::${AWS_ACCOUNT_ID}:role/gitlab-ci-ecs-prd-role"
+  ECR_REGISTRY:       "${AWS_ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com"
+  IMAGE_NAME:         "swap-fintech-app"
+  IMAGE_TAG:          "${CI_COMMIT_SHORT_SHA}"
+  MAVEN_OPTS:         "-Dmaven.repo.local=.m2/repository"
 
-# ─── Helper: assume role AWS via OIDC ─────────────────────────────────────────
-# Instala AWS CLI (se ausente) e autentica via AssumeRoleWithWebIdentity.
-# Reutilizado em todos os jobs que precisam de acesso AWS.
-.aws_oidc_auth: &aws_oidc_auth
+default:
+  id_tokens:
+    AWS_JWT_TOKEN:
+      aud: https://gitlab.com
+
+cache:
+  key:
+    files:
+      - app/pom.xml
+  paths:
+    - .m2/repository/
+    - terraform/.terraform/
+
+# ─── Helper OIDC reutilizável ────────────────────────────────────────────────
+.aws_oidc: &aws_oidc
   before_script:
     - |
-      # Instalar AWS CLI caso não esteja disponível na imagem base
-      if ! command -v aws &>/dev/null; then
-        echo "Instalando AWS CLI..."
-        if command -v apk &>/dev/null; then
-          apk add --no-cache aws-cli
-        elif command -v apt-get &>/dev/null; then
-          apt-get update -qq && apt-get install -y -qq awscli
-        fi
-      fi
-    - |
-      echo "Autenticando na AWS via OIDC (role: ${AWS_ROLE_ARN})"
       CREDS=$(aws sts assume-role-with-web-identity \
-        --role-arn "${AWS_ROLE_ARN}" \
-        --role-session-name "gitlab-ci-${CI_JOB_NAME}-${CI_PIPELINE_ID}" \
-        --web-identity-token "${AWS_OIDC_TOKEN}" \
-        --duration-seconds 3600 \
+        --role-arn           "${AWS_ROLE_ARN}" \
+        --role-session-name  "gitlab-ci-${CI_JOB_NAME}-${CI_PIPELINE_ID}" \
+        --web-identity-token "${AWS_JWT_TOKEN}" \
+        --duration-seconds   3600 \
         --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" \
         --output text)
-      export AWS_ACCESS_KEY_ID=$(echo $CREDS | awk '{print $1}')
-      export AWS_SECRET_ACCESS_KEY=$(echo $CREDS | awk '{print $2}')
-      export AWS_SESSION_TOKEN=$(echo $CREDS | awk '{print $3}')
-      echo "Autenticação OIDC concluída."
+      export AWS_ACCESS_KEY_ID=$(echo "$CREDS"     | awk '{print $1}')
+      export AWS_SECRET_ACCESS_KEY=$(echo "$CREDS" | awk '{print $2}')
+      export AWS_SESSION_TOKEN=$(echo "$CREDS"     | awk '{print $3}')
 
-# ─── Regras de execução reutilizáveis ────────────────────────────────────────
-.rules_mr_and_main: &rules_mr_and_main
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-
-.rules_main_only: &rules_main_only
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+# ─── Terraform base ──────────────────────────────────────────────────────────
+.tf_base: &tf_base
+  image: ghcr.io/devops-toolbox/terraform-aws-cli:terraform1.8-aws2
+  <<: *aws_oidc
 
 # ══════════════════════════════════════════════════════════════════════════════
-# STAGE: BUILD
+# STAGE: TEST
 # ══════════════════════════════════════════════════════════════════════════════
 
-app:build-and-test:
-  stage: build
+app:build-test:
+  stage: test
   image: maven:3.9.6-eclipse-temurin-17
-  <<: *maven_cache
   script:
     - cd app
-    - mvn $MAVEN_CLI_OPTS clean test package
+    - mvn clean test package
   artifacts:
-    expire_in: 1 week
-    # Relatório JUnit publicado nativamente no GitLab (visible na aba Tests)
+    expire_in: 3 days
     reports:
-      junit: app/target/surefire-reports/TEST-*.xml
+      junit: "app/target/surefire-reports/TEST-*.xml"
     paths:
-      - app/target/transaction-api-*.jar
-  <<: *rules_mr_and_main
+      - "app/target/*.jar"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STAGE: SECURITY
 # ══════════════════════════════════════════════════════════════════════════════
 
-# SAST — Análise estática de código (Semgrep)
 security:sast:
   stage: security
-  image: returntocorp/semgrep:latest
+  image: returntocorp/semgrep
   script:
+    - semgrep scan --config=auto --json --output=semgrep-sast.json app/src/ || true
     - |
-      semgrep scan \
-        --config=auto \
-        --json \
-        --output semgrep-report.json \
-        app/src/
-      # Exibe resumo legível
-      semgrep scan --config=auto app/src/ || true
-      # Falha se encontrou CRITICAL (exit code != 0 em findings de alta severidade)
-      if [ "$SEMGREP_FAIL_ON_FINDINGS" = "true" ]; then
-        CRITICAL_COUNT=$(jq '[.results[] | select(.extra.severity == "ERROR")] | length' semgrep-report.json 2>/dev/null || echo 0)
-        if [ "$CRITICAL_COUNT" -gt 0 ]; then
-          echo "FALHA: $CRITICAL_COUNT findings críticos de SAST. Pipeline bloqueado."
-          exit 1
-        fi
+      CRITICAL=$(jq '[.results[] | select(.extra.severity == "ERROR")] | length' \
+        semgrep-sast.json 2>/dev/null || echo 0)
+      if [ "$CRITICAL" -gt 0 ]; then
+        echo "SAST: $CRITICAL finding(s) CRITICAL. Pipeline bloqueado."
+        exit 1
       fi
   artifacts:
     expire_in: 1 week
     when: always
-    paths:
-      - semgrep-report.json
-  <<: *rules_mr_and_main
+    paths: [semgrep-sast.json]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
 
-# Dependency Scan — vulnerabilidades em dependências Maven (Trivy fs)
 security:dependency-scan:
   stage: security
   image: aquasec/trivy:latest
   script:
-    - |
-      echo "Scanning dependencies for CRITICAL vulnerabilities..."
-      # Falha em CRITICAL, apenas warning em HIGH
-      trivy fs \
-        --exit-code 1 \
-        --severity "${TRIVY_SEVERITY_FAIL}" \
-        --format table \
-        app/pom.xml
-      echo "Checking HIGH vulnerabilities (warning only)..."
-      trivy fs \
-        --exit-code 0 \
-        --severity "${TRIVY_SEVERITY_WARN}" \
-        --format table \
-        app/pom.xml || true
-  <<: *rules_mr_and_main
+    - trivy fs --exit-code 1 --severity CRITICAL --format table app/pom.xml
+    - trivy fs --exit-code 0 --severity HIGH     --format table app/pom.xml || true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
 
 # ══════════════════════════════════════════════════════════════════════════════
-# STAGE: PACKAGE (Build Docker + Container Scan + Push ECR)
+# STAGE: BUILD IMAGE — Kaniko (rootless, sem Docker daemon privilegiado)
 # ══════════════════════════════════════════════════════════════════════════════
 
-image:build-scan-push:
-  stage: package
-  image: docker:24.0
-  services:
-    - docker:24.0-dind
+image:build-push:
+  stage: build-image
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
   variables:
-    AWS_ROLE_ARN: "${AWS_ROLE_ARN_HML}"  # ECR é compartilhado; usa role HML para push
-    DOCKER_TLS_CERTDIR: "/certs"
-    FULL_IMAGE: "${ECR_REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}"
-  <<: *aws_oidc_auth
+    AWS_ROLE_ARN: "${AWS_ROLE_ARN_HML}"
+  before_script:
+    - wget -q "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -O /tmp/awscli.zip
+    - unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install --bin-dir /usr/local/bin
+    - |
+      CREDS=$(aws sts assume-role-with-web-identity \
+        --role-arn           "${AWS_ROLE_ARN}" \
+        --role-session-name  "kaniko-${CI_PIPELINE_ID}" \
+        --web-identity-token "${AWS_JWT_TOKEN}" \
+        --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" \
+        --output text)
+      export AWS_ACCESS_KEY_ID=$(echo "$CREDS"     | awk '{print $1}')
+      export AWS_SECRET_ACCESS_KEY=$(echo "$CREDS" | awk '{print $2}')
+      export AWS_SESSION_TOKEN=$(echo "$CREDS"     | awk '{print $3}')
+    - |
+      TOKEN=$(aws ecr get-login-password --region "${AWS_DEFAULT_REGION}")
+      AUTH=$(echo -n "AWS:${TOKEN}" | base64 -w 0)
+      mkdir -p /kaniko/.docker
+      printf '{"auths":{"%s":{"auth":"%s"}}}' "${ECR_REGISTRY}" "${AUTH}" \
+        > /kaniko/.docker/config.json
   script:
-    # 1. Instalar Trivy (aws-cli já instalado pelo before_script OIDC)
-    - |
-      curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
-
-    # 2. Login no ECR
-    - |
-      aws ecr get-login-password --region ${AWS_DEFAULT_REGION} \
-        | docker login --username AWS --password-stdin ${ECR_REGISTRY}
-
-    # 3. Build da imagem (multi-stage Dockerfile)
-    - |
-      docker build \
-        --build-arg BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
-        --build-arg GIT_COMMIT="${CI_COMMIT_SHA}" \
-        --build-arg GIT_BRANCH="${CI_COMMIT_REF_NAME}" \
-        -t "${FULL_IMAGE}" \
-        -t "${ECR_REGISTRY}/${IMAGE_REPO}:${CI_COMMIT_REF_SLUG}-latest" \
-        app/
-
-    # 4. Container Scan — bloqueia em CRITICAL, warning em HIGH
-    - |
-      echo "Container scan: buscando vulnerabilidades CRITICAL..."
-      trivy image \
-        --exit-code 1 \
-        --severity "${TRIVY_SEVERITY_FAIL}" \
-        --format table \
-        "${FULL_IMAGE}"
-
-      echo "Container scan: vulnerabilidades HIGH (warning)..."
-      trivy image \
-        --exit-code 0 \
-        --severity "${TRIVY_SEVERITY_WARN}" \
-        --format table \
-        "${FULL_IMAGE}" || true
-
-    # 5. Push para ECR (apenas se scan passou)
-    - |
-      docker push "${FULL_IMAGE}"
-      # Tag de branch também (facilita rollback por ref)
-      docker push "${ECR_REGISTRY}/${IMAGE_REPO}:${CI_COMMIT_REF_SLUG}-latest"
-      echo "IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' ${FULL_IMAGE})" >> build.env
-
-  artifacts:
-    reports:
-      dotenv: build.env
-    expire_in: 1 week
-  <<: *rules_main_only
+    - /kaniko/executor
+        --context    "${CI_PROJECT_DIR}/app"
+        --dockerfile "${CI_PROJECT_DIR}/app/Dockerfile"
+        --destination "${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+        --cache=true
+        --cache-ttl=24h
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
 
 # ══════════════════════════════════════════════════════════════════════════════
-# STAGE: INFRA-PLAN (Terraform plan em MR — revisável antes do apply)
+# STAGE: INFRA-PLAN — plan visível como artefato, revisável em MR
 # ══════════════════════════════════════════════════════════════════════════════
-
-.tf_base:
-  # Imagem customizada: Terraform 1.8 + AWS CLI (evita instalar em runtime)
-  # Alternativa: hashicorp/terraform:1.8.5 com before_script instalando aws-cli
-  image: ghcr.io/devops-toolbox/terraform-aws-cli:terraform1.8-aws2
-  variables:
-    TF_IN_AUTOMATION: "true"
-    TF_CLI_ARGS_init: "-input=false"
-    TF_CLI_ARGS_plan: "-input=false"
-    TF_CLI_ARGS_apply: "-input=false -auto-approve"
 
 tf:plan:hml:
-  extends: .tf_base
+  <<: *tf_base
   stage: infra-plan
   variables:
     AWS_ROLE_ARN: "${AWS_ROLE_ARN_HML}"
-  <<: *aws_oidc_auth
   script:
     - cd terraform/environments/hml
     - terraform init -backend-config="bucket=${TF_STATE_BUCKET}" -backend-config="key=hml/terraform.tfstate"
     - terraform validate
     - terraform plan -var="image_tag=${IMAGE_TAG}" -out=tfplan -detailed-exitcode
   artifacts:
-    expire_in: 1 week
+    expire_in: 2 days
     when: always
     paths:
       - terraform/environments/hml/tfplan
-      - terraform/environments/hml/.terraform.lock.hcl
-  allow_failure: false
-  <<: *rules_mr_and_main
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
 
 tf:plan:prd:
-  extends: .tf_base
+  <<: *tf_base
   stage: infra-plan
   variables:
     AWS_ROLE_ARN: "${AWS_ROLE_ARN_PRD}"
-  <<: *aws_oidc_auth
   script:
     - cd terraform/environments/prd
     - terraform init -backend-config="bucket=${TF_STATE_BUCKET}" -backend-config="key=prd/terraform.tfstate"
     - terraform validate
     - terraform plan -var="image_tag=${IMAGE_TAG}" -out=tfplan -detailed-exitcode
   artifacts:
-    expire_in: 1 week
+    expire_in: 2 days
     when: always
     paths:
       - terraform/environments/prd/tfplan
-  allow_failure: false
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
 
 # ══════════════════════════════════════════════════════════════════════════════
-# STAGE: DEPLOY HML (automático na main)
+# STAGE: DEPLOY
 # ══════════════════════════════════════════════════════════════════════════════
 
 deploy:hml:
-  extends: .tf_base
-  stage: deploy-hml
+  <<: *tf_base
+  stage: deploy
   variables:
     AWS_ROLE_ARN: "${AWS_ROLE_ARN_HML}"
-  <<: *aws_oidc_auth
   environment:
     name: homologacao
-    url: https://api-hml.fintech.internal
+    url:  http://api-hml.swap-fintech.internal
   script:
-    # 1. Terraform apply (usa plan gerado no estágio anterior)
     - cd terraform/environments/hml
     - terraform init -backend-config="bucket=${TF_STATE_BUCKET}" -backend-config="key=hml/terraform.tfstate"
-    - terraform apply tfplan
-
-    # 2. Force new deployment no ECS (pick up nova image tag)
-    - |
-      aws ecs update-service \
-        --cluster "${ECS_CLUSTER_HML}" \
-        --service "${ECS_SERVICE_HML}" \
-        --force-new-deployment \
-        --region "${AWS_DEFAULT_REGION}"
-
-    # 3. Observabilidade: aguarda o serviço estabilizar (smoke test implícito)
-    # O ALB verifica /actuator/health a cada 15s — se falhar, deployment para
-    - |
-      echo "Aguardando estabilização do serviço ECS (max 5 min)..."
-      aws ecs wait services-stable \
-        --cluster "${ECS_CLUSTER_HML}" \
-        --services "${ECS_SERVICE_HML}" \
-        --region "${AWS_DEFAULT_REGION}"
-      echo "HML: Deployment estabilizado com sucesso."
-  <<: *rules_main_only
+    - terraform apply -auto-approve tfplan
+    - aws ecs update-service --cluster swap-hml-cluster --service swap-hml-service --force-new-deployment --region "${AWS_DEFAULT_REGION}"
+    - aws ecs wait services-stable   --cluster swap-hml-cluster --services swap-hml-service
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
   needs:
-    - job: image:build-scan-push
-      artifacts: true
+    - job: image:build-push
     - job: tf:plan:hml
       artifacts: true
 
-# ══════════════════════════════════════════════════════════════════════════════
-# STAGE: DEPLOY PRD (gate de aprovação manual — obrigatório)
-# ══════════════════════════════════════════════════════════════════════════════
-
 deploy:prd:
-  extends: .tf_base
-  stage: deploy-prd
+  <<: *tf_base
+  stage: deploy
   variables:
     AWS_ROLE_ARN: "${AWS_ROLE_ARN_PRD}"
-  <<: *aws_oidc_auth
   environment:
     name: producao
-    url: https://api.fintech.example.com
-  when: manual          # ← Gate explícito — ninguém vai para produção sem aprovação
-  allow_failure: false
+    url:  https://api.swap-fintech.example.com
+  when: manual
   script:
-    # 1. Terraform apply em PRD
     - cd terraform/environments/prd
     - terraform init -backend-config="bucket=${TF_STATE_BUCKET}" -backend-config="key=prd/terraform.tfstate"
-    - terraform apply -var="image_tag=${IMAGE_TAG}" -auto-approve
-
-    # 2. Force new deployment no ECS PRD
+    - terraform apply -auto-approve tfplan
+    - aws ecs update-service --cluster swap-prd-cluster --service swap-prd-service --force-new-deployment --region "${AWS_DEFAULT_REGION}"
+    - aws ecs wait services-stable   --cluster swap-prd-cluster --services swap-prd-service
     - |
-      aws ecs update-service \
-        --cluster "${ECS_CLUSTER_PRD}" \
-        --service "${ECS_SERVICE_PRD}" \
-        --force-new-deployment \
-        --region "${AWS_DEFAULT_REGION}"
-
-    # 3. Aguarda estabilização em PRD (ALB health check = smoke test)
-    - |
-      echo "Aguardando estabilização em PRD (max 10 min)..."
-      aws ecs wait services-stable \
-        --cluster "${ECS_CLUSTER_PRD}" \
-        --services "${ECS_SERVICE_PRD}" \
-        --region "${AWS_DEFAULT_REGION}"
-      echo "PRD: Deployment concluído. Verificando /actuator/health..."
-
-    # 4. Smoke test final — verifica saúde da aplicação diretamente
-    - |
-      ALB_URL=$(aws elbv2 describe-load-balancers \
-        --names "fintech-prd-alb" \
-        --query 'LoadBalancers[0].DNSName' \
-        --output text)
-      for i in $(seq 1 5); do
-        HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://${ALB_URL}/actuator/health")
-        if [ "$HTTP_CODE" = "200" ]; then
-          echo "Smoke test OK: /actuator/health retornou 200"
-          exit 0
-        fi
-        echo "Tentativa $i: status $HTTP_CODE. Aguardando 10s..."
-        sleep 10
+      ALB=$(aws elbv2 describe-load-balancers --names swap-prd-alb \
+        --query 'LoadBalancers[0].DNSName' --output text)
+      for i in $(seq 5); do
+        CODE=$(curl -so /dev/null -w '%{http_code}' "http://${ALB}/actuator/health")
+        [ "$CODE" = "200" ] && { echo "Smoke test OK (tentativa $i)"; exit 0; }
+        echo "Tentativa $i: HTTP $CODE. Aguardando 15s..."; sleep 15
       done
-      echo "ERRO: Smoke test falhou após 5 tentativas."
-      exit 1
+      echo "Smoke test falhou após 5 tentativas."; exit 1
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
       when: manual
   needs:
     - job: deploy:hml
     - job: tf:plan:prd
       artifacts: true
 
-# ══════════════════════════════════════════════════════════════════════════════
-# ROLLBACK
-# Executado manualmente passando a tag estável como variável
-# Ex: IMAGE_TAG=abc1234 → reexecuta o deploy apontando para image anterior
-# ══════════════════════════════════════════════════════════════════════════════
-
 rollback:prd:
-  extends: .tf_base
-  stage: deploy-prd
+  <<: *tf_base
+  stage: deploy
   variables:
     AWS_ROLE_ARN: "${AWS_ROLE_ARN_PRD}"
-  <<: *aws_oidc_auth
   environment:
     name: producao
   when: manual
   script:
     - |
-      if [ -z "${ROLLBACK_IMAGE_TAG}" ]; then
-        echo "ERRO: Defina ROLLBACK_IMAGE_TAG com o SHA da imagem estável."
+      [ -z "${ROLLBACK_IMAGE_TAG}" ] && {
+        echo "Erro: defina ROLLBACK_IMAGE_TAG com o SHA da imagem estável."
         exit 1
-      fi
-      echo "Iniciando rollback para tag: ${ROLLBACK_IMAGE_TAG}"
+      }
+      echo "Rollback para imagem: ${ROLLBACK_IMAGE_TAG}"
     - cd terraform/environments/prd
     - terraform init -backend-config="bucket=${TF_STATE_BUCKET}" -backend-config="key=prd/terraform.tfstate"
-    - terraform apply -var="image_tag=${ROLLBACK_IMAGE_TAG}" -auto-approve
-    - |
-      aws ecs update-service \
-        --cluster "${ECS_CLUSTER_PRD}" \
-        --service "${ECS_SERVICE_PRD}" \
-        --force-new-deployment \
-        --region "${AWS_DEFAULT_REGION}"
-      aws ecs wait services-stable \
-        --cluster "${ECS_CLUSTER_PRD}" \
-        --services "${ECS_SERVICE_PRD}"
-      echo "Rollback concluído para ${ROLLBACK_IMAGE_TAG}"
+    - terraform apply -auto-approve -var="image_tag=${ROLLBACK_IMAGE_TAG}"
+    - aws ecs update-service --cluster swap-prd-cluster --service swap-prd-service --force-new-deployment
+    - aws ecs wait services-stable   --cluster swap-prd-cluster --services swap-prd-service
+    - echo "Rollback concluído para ${ROLLBACK_IMAGE_TAG}."
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
       when: manual

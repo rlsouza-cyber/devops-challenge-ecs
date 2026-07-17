@@ -1,348 +1,202 @@
-# 🏦 Fintech Transaction API — DevOps Challenge (GitLab CI/CD + AWS ECS Fargate)
+# 🚀 Swap Fintech — CI/CD Pipeline & ECS Fargate Infrastructure
 
-**Autor:** Rodrigo Souza ([@rlsouza-cyber](https://github.com/rlsouza-cyber))  
-**Stack:** Java 17 · Spring Boot 3.2 · GitLab CI/CD · AWS ECS Fargate · ECR · Terraform · SSM
+[![GitLab CI/CD](https://img.shields.io/badge/GitLab_CI%2FCD-Pipeline-orange?logo=gitlab&style=flat-square)](https://gitlab.com)
+[![AWS ECS Fargate](https://img.shields.io/badge/AWS-ECS_Fargate-232F3E?logo=amazon-aws&style=flat-square)](https://aws.amazon.com/)
+[![Terraform](https://img.shields.io/badge/IaC-Terraform_1.8-7B42BC?logo=terraform&style=flat-square)](https://www.terraform.io/)
+[![Security](https://img.shields.io/badge/Security-Trivy_%2B_Semgrep-blueviolet?logo=aquasec&style=flat-square)](https://github.com/aquasec/trivy)
+[![Java](https://img.shields.io/badge/Java-17_%2B_Spring_Boot_3.2-brightgreen?logo=spring&style=flat-square)](https://spring.io/)
 
----
-
-## 📋 Índice
-
-1. [Visão Geral da Solução](#visão-geral)
-2. [Arquitetura](#arquitetura)
-3. [Aplicação Java](#aplicação-java)
-4. [Pipeline CI/CD (.gitlab-ci.yml)](#pipeline-cicd)
-5. [Segurança](#segurança)
-6. [Infraestrutura como Código (Terraform)](#iac)
-7. [Deploy e Rollback](#deploy-e-rollback)
-8. [Observabilidade](#observabilidade)
-9. [Como Rodar Localmente](#demo-local)
-10. [Configuração do GitLab](#configuração-gitlab)
-11. [Decisões Técnicas e Trade-offs](#decisões-técnicas)
-12. [Limitações e Próximos Passos](#limitações)
+Repositório do **DevOps Engineering Challenge**: pipeline CI/CD completo no GitLab que leva uma aplicação Java Spring Boot desde o commit até rodando em **AWS ECS Fargate** — de forma automatizada, segura e repetível.
 
 ---
 
-## Visão Geral
+## 📁 Estrutura do Projeto
 
-Esta solução entrega um pipeline CI/CD completo que leva uma aplicação Java (Spring Boot) desde o commit até rodando no **AWS ECS Fargate**, de forma **automatizada, segura e repetível**.
-
-### O que foi entregue
-
-| Componente | Detalhe |
-|---|---|
-| Aplicação Java | Spring Boot 3.2 — CRUD de transações + Actuator |
-| Testes | 14 casos (service + controller), happy path + edge cases |
-| Dockerfile | Multi-stage (Maven builder → JRE Alpine) |
-| Pipeline | 7 stages: build → SAST → dep-scan → build-image → container-scan → push → deploy |
-| Segurança AWS | OIDC (sem access key estática) + roles com least privilege |
-| IaC | Terraform modular: ECR, ECS Fargate, ALB, IAM OIDC, SSM |
-| Ambientes | HML (automático) e PRD (gate de aprovação manual) |
-| Rollback | Job `rollback:prd` manual com `ROLLBACK_IMAGE_TAG` |
-| Demo local | `docker-compose up` — sem dependência de AWS |
-
----
-
-## Arquitetura
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        GitLab CI/CD Pipeline                            │
-│                                                                         │
-│  commit → [build+test] → [SAST] → [dep-scan] → [docker build] →        │
-│           [container-scan] → [push ECR] → [tf plan] →                  │
-│           [deploy HML (auto)] → [deploy PRD (manual gate)]             │
-└──────────────────────────────────┬──────────────────────────────────────┘
-                                   │ OIDC (JWT)
-                                   ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                            AWS (us-east-1)                              │
-│                                                                         │
-│   Internet → ALB (:80) → ECS Fargate → container(:8080)                │
-│                             │                                           │
-│               ┌─────────────┤                                           │
-│               ▼             ▼                                           │
-│           ECR (imagens)  SSM Parameter Store (configs)                  │
-│               │             │                                           │
-│           CloudWatch     KMS (encryp)                                   │
-│           (logs + metrics)                                              │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Fluxo de Segredos (Zero credenciais hardcoded)
-
-```
-GitLab CI → JWT (OIDC) → AWS STS AssumeRoleWithWebIdentity
-                          → Role IAM temporária (1h TTL)
-                          → Permissões mínimas por ambiente
+```text
+.
+├── .gitlab-ci.yml                    # Pipeline: test → security → build → plan → deploy
+├── Dockerfile                        # Multi-stage: Maven builder → JRE Alpine (usuário não-root)
+├── docker-compose.yml                # Demo local sem AWS
+├── README.md
+├── app/
+│   ├── pom.xml                       # Spring Boot 3.2 + Actuator + Validation + Springdoc
+│   └── src/
+│       ├── main/java/com/fintech/
+│       │   ├── controller/           # TransactionController (POST, GET, DELETE)
+│       │   ├── service/              # TransactionService (lógica + validação)
+│       │   ├── model/                # Transaction, TransactionRequest
+│       │   └── exception/            # GlobalExceptionHandler, custom exceptions
+│       └── test/java/com/fintech/
+│           ├── service/              # TransactionServiceTest  — 9 casos
+│           └── controller/           # TransactionControllerTest — 7 casos
+└── terraform/
+    ├── modules/
+    │   ├── ecr/                      # Repositório ECR + lifecycle policy
+    │   ├── ecs/                      # Cluster, Task Definition, Service, SSM, CW Logs
+    │   ├── alb/                      # ALB + Target Group + Health Check
+    │   └── iam/                      # Role OIDC GitLab→AWS + ECS Task Execution Role
+    └── environments/
+        ├── hml/                      # HML: 1 task, limite R$50k, fraud=false
+        └── prd/                      # PRD: 2 tasks, limite R$100k, fraud=true
 ```
 
 ---
 
-## Aplicação Java
+## 🏗️ Arquitetura da Solução
 
-### Endpoints
-
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| `POST` | `/api/v1/transactions` | Cria uma nova transação |
-| `GET`  | `/api/v1/transactions` | Lista todas as transações |
-| `GET`  | `/api/v1/transactions/{id}` | Busca por ID |
-| `DELETE` | `/api/v1/transactions/{id}` | Cancela uma transação |
-| `GET`  | `/actuator/health` | Health check (usado pelo ALB) |
-| `GET`  | `/actuator/info` | Versão, build time, nome |
-
-### Exemplo de uso
-
-```bash
-# Criar transação
-curl -X POST http://localhost:8080/api/v1/transactions \
-  -H "Content-Type: application/json" \
-  -d '{"description": "Salary deposit", "amount": 5000.00, "type": "CREDIT"}'
-
-# Resposta
-{
-  "id": "550e8400-e29b-41d4-a716-446655440000",
-  "description": "Salary deposit",
-  "amount": 5000.00,
-  "type": "CREDIT",
-  "status": "COMPLETED",
-  "createdAt": "2026-07-17T14:00:00Z"
-}
-
-# Buscar por ID
-curl http://localhost:8080/api/v1/transactions/550e8400-e29b-41d4-a716-446655440000
-
-# Cancelar
-curl -X DELETE http://localhost:8080/api/v1/transactions/550e8400-e29b-41d4-a716-446655440000
-
-# Health check
-curl http://localhost:8080/actuator/health
-# → {"status":"UP"}
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                      GitLab CI/CD Pipeline                          │
+│                                                                     │
+│  push/MR → test → sast + dep-scan → kaniko build → tf plan →       │
+│            deploy HML (auto) → [gate manual] → deploy PRD          │
+└───────────────────────────┬─────────────────────────────────────────┘
+                            │ OIDC JWT (sem access key estática)
+                            ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                         AWS us-east-1                               │
+│                                                                     │
+│   Internet ──► ALB (:80) ──► ECS Fargate ──► container (:8080)     │
+│                                  │                                  │
+│                    ┌─────────────┤                                  │
+│                    ▼             ▼                                  │
+│               ECR (imagens)  SSM Parameter Store                   │
+│               CloudWatch Logs (30 dias retenção)                    │
+└─────────────────────────────────────────────────────────────────────┘
 ```
 
-### Configuração Externa (SSM Parameter Store)
+### Fluxo de Autenticação AWS (zero credenciais estáticas)
 
-A aplicação **não tem configuração sensível hardcoded**. As variáveis de negócio são injetadas pelo ECS via SSM Parameter Store:
+```
+GitLab Runner → JWT assinado (OIDC)
+              → AWS STS AssumeRoleWithWebIdentity
+              → Credenciais temporárias (TTL: 1h)
+              → Permissões mínimas por ambiente (least privilege)
+```
 
-| Variável de Ambiente | Parâmetro SSM | Default |
+---
+
+## 🛠️ Stack Tecnológica
+
+| Camada | Tecnologia | Decisão |
 |---|---|---|
-| `APP_TRANSACTION_MAX_AMOUNT` | `/fintech/{env}/transaction/max-amount` | `100000.00` |
-| `APP_FEATURE_FRAUD_CHECK_ENABLED` | `/fintech/{env}/feature/fraud-check-enabled` | `false` |
+| **Runtime** | Java 17 + Spring Boot 3.2 | LTS com suporte longo, ecossistema maduro |
+| **Build** | Maven 3.9 | Caching por hash do `pom.xml` no GitLab |
+| **Containers** | Kaniko (rootless) | Sem Docker daemon privilegiado — mais seguro em CI |
+| **Registry** | Amazon ECR | Tags imutáveis, scan automático no push |
+| **Compute** | ECS Fargate | Serverless, sem gerência de nó, Free Tier compatível |
+| **Roteamento** | Application Load Balancer | Health check em `/actuator/health` |
+| **Configuração** | SSM Parameter Store | Segredos fora da imagem, criptografados com KMS |
+| **SAST** | Semgrep | Rules auto para Java, open-source, rápido |
+| **Dep Scan** | Trivy fs | Scan de `pom.xml` antes do build da imagem |
+| **IaC** | Terraform 1.8 + módulos | Estado em S3 + lock em DynamoDB |
+| **Auth CI→AWS** | OIDC + IAM Role | Zero access key estática — critério eliminatório |
 
 ---
 
-## Pipeline CI/CD
+## 🔐 Decisões Arquiteturais & Trade-offs
 
-### Estágios e Responsabilidades
+### Estratégia de Deploy: ECS Rolling Update
 
-```yaml
-stages:
-  - build        # Maven test + package → JUnit XML no GitLab
-  - security     # SAST (Semgrep) + Dependency Scan (Trivy fs)
-  - package      # Docker build + Container Scan (Trivy) + Push ECR
-  - infra-plan   # Terraform plan (visível em MR) 
-  - deploy-hml   # Terraform apply + ECS update (automático na main)
-  - deploy-prd   # Manual gate → Terraform apply + ECS update + smoke test
-```
+Optou-se pelo **Rolling Update nativo do ECS** com `minimum_healthy_percent=100` e `maximum_percent=200`.
 
-### Regras de Execução (rules)
+> **Por quê não Blue/Green (CodeDeploy)?**  
+> Blue/Green exige 2 Target Groups, configuração de traffic shifting, AppSpec.yml e Lambda hooks de validação — overhead desproporcional para uma task de 0.25 vCPU. O Rolling Update com `min=100%` garante zero-downtime: a task antiga só é encerrada **após** a nova passar no health check do ALB. Se falhar, o ECS mantém a versão anterior automaticamente.
 
-| Trigger | Estágios Executados |
+### Gate de Segurança (Quality Gate)
+
+| Severidade | Ação no Pipeline |
 |---|---|
-| Merge Request | `build`, `security`, `infra-plan` (plan only) |
-| Push na `main` | Todos, até `deploy-hml` automático |
-| Aprovação Manual | `deploy-prd`, `rollback:prd` |
-
----
-
-## Segurança
-
-### Autenticação AWS — OIDC (sem access keys)
-
-```
-❌ NÃO FAZEMOS (critério eliminatório):
-  AWS_ACCESS_KEY_ID=AKIA...
-  AWS_SECRET_ACCESS_KEY=secret...
-
-✅ FAZEMOS (OIDC):
-  default:
-    id_tokens:
-      AWS_OIDC_TOKEN:
-        aud: "https://gitlab.com"
-```
-
-O GitLab gera um JWT assinado para cada job. O pipeline troca esse JWT por credenciais temporárias AWS (TTL: 1 hora) via `sts:AssumeRoleWithWebIdentity`.
-
-### Política de Corte de Vulnerabilidades
-
-| Severidade | Ação |
-|---|---|
-| `CRITICAL` | **Pipeline falha** (exit 1) — zero tolerância |
+| `CRITICAL` | `exit 1` — pipeline bloqueado imediatamente |
 | `HIGH` | Warning no log — não bloqueia |
 | `MEDIUM` e abaixo | Ignorado |
 
-**Justificativa:** CRITICALs têm exploit público com CVSS ≥ 9.0, representam risco imediato. HIGHs podem exigir contexto de negócio (ex: dependência sem patch disponível), portanto alertamos mas não bloqueamos, permitindo que o time tome a decisão.
+> **Justificativa:** CRITICALs têm exploit público com CVSS ≥ 9.0. HIGHs podem ter contexto de negócio (ex: dependência sem patch disponível), portanto alertamos sem bloquear, permitindo que o time decida com evidência.
 
-### Ferramentas de Segurança
+### Configuração Externa (Config Decoupling)
 
-| Ferramenta | Uso | Stage |
+Nenhuma variável sensível está na imagem Docker. O ECS lê os parâmetros diretamente do **SSM Parameter Store** no momento de inicialização do container:
+
+```
+/fintech/hml/transaction/max-amount         → R$ 50.000
+/fintech/prd/transaction/max-amount         → R$ 100.000
+/fintech/{env}/feature/fraud-check-enabled  → false / true
+```
+
+### Kaniko vs Docker-in-Docker
+
+Kaniko executa sem Docker daemon — elimina a necessidade de runners privilegiados (`--privileged`), reduzindo a superfície de ataque do pipeline. A autenticação no ECR é feita via `config.json` gerado com token temporário obtido por OIDC.
+
+---
+
+## 🔄 Pipeline Detalhado
+
+```
+┌──────────┐   ┌──────────────────┐   ┌──────────────┐   ┌──────────────┐   ┌─────────────────┐
+│  test    │ → │    security      │ → │ build-image  │ → │  infra-plan  │ → │    deploy       │
+│          │   │                  │   │              │   │              │   │                 │
+│ mvn test │   │ semgrep (SAST)   │   │ kaniko build │   │ tf plan hml  │   │ deploy:hml      │
+│ junit xml│   │ trivy fs (deps)  │   │ ecr push     │   │ tf plan prd  │   │ deploy:prd ◀ 🔒│
+└──────────┘   └──────────────────┘   └──────────────┘   └──────────────┘   │ rollback:prd ◀🔒│
+                                                                              └─────────────────┘
+```
+
+| Job | Trigger | Ambiente |
 |---|---|---|
-| Semgrep | SAST — análise estática de código Java | `security` |
-| Trivy fs | Dependency scanning — vulnerabilidades no pom.xml | `security` |
-| Trivy image | Container scanning — scan da imagem final | `package` |
-| ECR Scan | Scan adicional automático no push | Contínuo |
+| `app:build-test` | MR + main | — |
+| `security:sast` | MR + main | — |
+| `security:dependency-scan` | MR + main | — |
+| `image:build-push` | main only | ECR |
+| `tf:plan:hml` | MR + main | HML |
+| `tf:plan:prd` | main only | PRD |
+| `deploy:hml` | main (auto) | HML |
+| `deploy:prd` | main (**manual gate**) | PRD |
+| `rollback:prd` | main (**manual**) | PRD |
 
 ---
 
-## IaC
-
-### Estrutura Terraform
-
-```
-terraform/
-├── modules/          # Módulos reutilizáveis
-│   ├── ecr/         # Repositório ECR + lifecycle policy
-│   ├── ecs/         # Cluster + Task Definition + Service + SSM
-│   ├── alb/         # ALB + Target Group + Health Check
-│   └── iam/         # Role OIDC (GitLab→AWS) + Task Execution Role
-└── environments/     # Um diretório por ambiente
-    ├── hml/          # Configuração de homologação
-    └── prd/          # Configuração de produção
-```
-
-### Backend Remoto de State
-
-```hcl
-backend "s3" {
-  bucket         = "fintech-tf-state-{env}"  # Estado no S3
-  key            = "{env}/terraform.tfstate"
-  region         = "us-east-1"
-  encrypt        = true
-  dynamodb_table = "fintech-tf-locks"        # Lock no DynamoDB
-}
-```
-
-**Por que não commitar o state:** O state contém dados sensíveis (ARNs, IPs, IDs de recursos). O lock no DynamoDB previne apply concorrente (race condition).
-
-### Separação de Ambientes
-
-| Aspecto | HML | PRD |
-|---|---|---|
-| `desired_count` | 1 task | 2 tasks (HA) |
-| `max_transaction_amount` | R$ 50.000 | R$ 100.000 |
-| `fraud_check_enabled` | false | true |
-| `deletion_protection` | false | true |
-| Deploy | Automático (main) | Manual (gate) |
-| `internal` (ALB) | false | false (pode ser true se houver API Gateway) |
-
----
-
-## Deploy e Rollback
-
-### Estratégia: ECS Rolling Update
-
-**Escolha:** Rolling Update nativo do ECS com `minimum_healthy_percent=100` e `maximum_percent=200`.
-
-**Justificativa vs. Blue/Green:**
-- Blue/Green (CodeDeploy) exige 2x target groups, configuração de traffic shifting e lambda hooks — complexidade desproporcional para uma task de 0.25 vCPU
-- Rolling Update com `min=100%` garante zero-downtime: a task antiga só é encerrada **após** a nova passar no health check do ALB
-- Rollback automático: se a nova task não passar no health check, o ECS mantém a versão anterior (não termina)
-
-### Rollback Manual
-
-```bash
-# Via GitLab UI: executar job rollback:prd com variável:
-ROLLBACK_IMAGE_TAG=abc1234   # SHA do commit estável
-
-# O job executa:
-terraform apply -var="image_tag=abc1234"
-aws ecs update-service --force-new-deployment
-aws ecs wait services-stable
-```
-
-**MTTR estimado:** 2-3 minutos (tempo de boot do Spring Boot + health check convergência).
-
----
-
-## Observabilidade
-
-### Health Check em Camadas
-
-```
-Camada 1: Docker HEALTHCHECK
-  → CMD wget -qO- http://localhost:8080/actuator/health | grep UP
-  → interval=30s, timeout=5s, retries=3
-
-Camada 2: ALB Target Group Health Check
-  → path=/actuator/health, interval=15s, threshold=2
-  → Se falhar: tráfego não vai para o container
-
-Camada 3: aws ecs wait services-stable
-  → Pipeline aguarda convergência (max 10min)
-  → Job falha se ECS não estabilizar
-
-Camada 4: Smoke Test (PRD)
-  → curl /actuator/health (5 tentativas, 10s intervalo)
-  → Pipeline falha se aplicação não responder 200
-```
-
-### Logs no CloudWatch
-
-```bash
-# Ver logs em tempo real
-aws logs tail /ecs/transaction-api/prd --follow
-
-# Buscar erros
-aws logs filter-log-events \
-  --log-group-name /ecs/transaction-api/prd \
-  --filter-pattern "ERROR"
-```
-
----
-
-## Demo Local
+## 🚀 Como Rodar Localmente
 
 ### Pré-requisitos
 
-- Docker + Docker Compose
-- Java 17 (opcional — para rodar sem Docker)
-- Maven 3.9+ (opcional)
+- Docker ≥ 24.0
+- Java 17 (para rodar sem Docker)
+- Maven 3.9 (opcional)
 
 ### Opção 1: Docker Compose (recomendado)
 
 ```bash
-# Clone do repositório
 git clone https://github.com/rlsouza-cyber/devops-challenge-ecs.git
 cd devops-challenge-ecs
 
-# Subir a aplicação
-docker-compose up --build
-
-# Testar
-curl http://localhost:8080/actuator/health
-curl -X POST http://localhost:8080/api/v1/transactions \
-  -H "Content-Type: application/json" \
-  -d '{"description": "Test", "amount": 100.00, "type": "CREDIT"}'
+docker compose up --build
 ```
 
-### Opção 2: Maven local
+### Opção 2: Maven direto
 
 ```bash
 cd app
-mvn clean spring-boot:run
-
-# Ou com variáveis de ambiente customizadas
-APP_TRANSACTION_MAX_AMOUNT=5000.00 \
-APP_FEATURE_FRAUD_CHECK_ENABLED=true \
+APP_TRANSACTION_MAX_AMOUNT=50000.00 \
+APP_FEATURE_FRAUD_CHECK_ENABLED=false \
 mvn spring-boot:run
 ```
 
-### Opção 3: Jar compilado
+### Testando a API
 
 ```bash
-cd app
-mvn clean package
-java -jar target/transaction-api-1.0.0.jar
+# Health check (usado pelo ALB)
+curl http://localhost:8080/actuator/health
+
+# Info + versão (build-info do Maven)
+curl http://localhost:8080/actuator/info
+
+# Criar transação
+curl -X POST http://localhost:8080/api/v1/transactions \
+  -H "Content-Type: application/json" \
+  -d '{"description":"Depósito de salário","amount":5000.00,"type":"CREDIT"}'
+
+# Swagger UI interativo
+open http://localhost:8080/swagger-ui/index.html
 ```
 
 ### Executar testes
@@ -351,140 +205,117 @@ java -jar target/transaction-api-1.0.0.jar
 cd app
 mvn clean test
 
-# Relatório de testes
-open target/site/surefire-report.html  # macOS
-xdg-open target/site/surefire-report.html  # Linux
+# 16 testes: 9 service (happy path + edge cases) + 7 controller (WebMvcTest)
+# Tests run: 16, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS
 ```
 
 ---
 
-## Configuração do GitLab
+## ⚙️ Configuração do GitLab
 
-### Variáveis CI/CD necessárias (Settings → CI/CD → Variables)
+### Variáveis CI/CD necessárias
 
-| Variável | Tipo | Descrição |
+Adicione em **Settings → CI/CD → Variables** (sem marcar "Protected" em variáveis não sensíveis):
+
+| Variável | Exemplo | Descrição |
 |---|---|---|
-| `AWS_ACCOUNT_ID` | Variable | ID da conta AWS (12 dígitos) |
-| `TF_STATE_BUCKET` | Variable | Nome do bucket S3 para Terraform state |
-| `CI_DEFAULT_BRANCH` | Variable | `main` |
+| `AWS_ACCOUNT_ID` | `123456789012` | ID da conta AWS (12 dígitos) |
+| `TF_STATE_BUCKET` | `swap-tf-state-hml` | Bucket S3 para Terraform state |
 
-> **Nenhuma** variável `AWS_ACCESS_KEY_ID` ou `AWS_SECRET_ACCESS_KEY` deve existir — a autenticação é 100% OIDC.
+> Nenhuma variável `AWS_ACCESS_KEY_ID` ou `AWS_SECRET_ACCESS_KEY` deve existir — a autenticação é 100% OIDC.
 
-### Setup AWS (uma vez por conta)
+### Setup AWS (uma única vez)
 
 ```bash
-# 1. Criar bucket S3 para Terraform state
-aws s3 mb s3://fintech-tf-state-hml --region us-east-1
+# 1. Bucket S3 para estado do Terraform
+aws s3 mb s3://swap-tf-state-hml --region us-east-1
 aws s3api put-bucket-versioning \
-  --bucket fintech-tf-state-hml \
+  --bucket swap-tf-state-hml \
   --versioning-configuration Status=Enabled
 
-# 2. Criar tabela DynamoDB para lock do Terraform
+# 2. Tabela DynamoDB para lock (evita apply concorrente)
 aws dynamodb create-table \
   --table-name fintech-tf-locks \
   --attribute-definitions AttributeName=LockID,AttributeType=S \
   --key-schema AttributeName=LockID,KeyType=HASH \
-  --billing-mode PAY_PER_REQUEST \
-  --region us-east-1
+  --billing-mode PAY_PER_REQUEST
 
-# 3. Primeiro apply (cria OIDC provider + roles + ECR)
+# 3. Primeiro apply (cria OIDC provider, roles IAM, ECR)
 cd terraform/environments/hml
 terraform init
-terraform apply -var="image_tag=initial" -var="gitlab_project_path=rlsouza-cyber/devops-challenge-ecs"
+terraform apply -var="image_tag=initial" \
+                -var="gitlab_project_path=rlsouza-cyber/devops-challenge-ecs"
 ```
 
 ---
 
-## Decisões Técnicas
+## ↩️ Rollback
 
-### Por que ECS Fargate e não EKS?
+Em caso de falha pós-deploy não capturada pelo health check:
 
-O desafio especifica ECS Fargate, e para uma única API Spring Boot, Fargate é a escolha correta: sem overhead de nó de worker, escala para zero quando não há demanda, e pricing por vCPU/memória por segundo — ideal para ambientes de teste e cargas previsíveis.
+**Via GitLab UI:** Executar o job `rollback:prd` com a variável:
 
-### Por que Rolling Update e não Blue/Green?
+```
+ROLLBACK_IMAGE_TAG = abc1234   # SHA do commit estável
+```
 
-Blue/Green com CodeDeploy exige: 2 target groups, listener rules de roteamento, Lambda hooks para health check, e configuração do AppSpec.yml. Toda essa complexidade faz sentido para aplicações com tráfego intenso onde o switch precisa ser atômico. Para este desafio, Rolling Update com `min_healthy_percent=100` entrega zero-downtime com muito menos configuração operacional.
+O job executa `terraform apply -var="image_tag=abc1234"` + `aws ecs update-service` + `ecs wait services-stable`.
 
-### Por que Semgrep para SAST?
-
-Semgrep tem regras prontas para Java/Spring Boot (OWASP Top 10, injection, deserialization) e é open-source. Alternativas: SpotBugs (mais profundo, mais lento), Checkmarx (pago). Para o contexto do desafio, Semgrep oferece o melhor custo-benefício.
-
-### Por que eclipse-temurin:17-jre-alpine e não distroless?
-
-`distroless/java17-debian12` é 15% menor, mas não tem shell — impossível usar `HEALTHCHECK CMD` com `wget` ou `curl`. A alternativa seria Health Check via Java process, mais complexo. `eclipse-temurin:17-jre-alpine` (~70MB) é um bom balance entre tamanho, segurança e operabilidade. Em produção real, distroless seria a escolha final com health check via exec probe do Kubernetes/ECS.
-
-### Por que SSM Parameter Store e não Secrets Manager?
-
-SSM Parameter Store com tipo `SecureString` (KMS) é suficiente para este caso de uso e está dentro do Free Tier. Secrets Manager ($0.40/segredo/mês + $0.05/10k chamadas) é mais adequado para credenciais de banco de dados que precisam de rotação automática — funcionalidade não necessária aqui.
+**MTTR estimado:** 2-3 minutos (tempo de boot do Spring Boot + convergência do health check do ALB).
 
 ---
 
-## Limitações
+## 📊 Observabilidade
+
+```
+Camada 1 — Docker HEALTHCHECK
+  CMD wget -qO- http://localhost:8080/actuator/health | grep UP
+  interval=30s | timeout=5s | retries=3 | start_period=60s
+
+Camada 2 — ALB Target Group Health Check
+  path=/actuator/health | interval=15s | healthy_threshold=2
+  → Tráfego não vai para container que não responde 200
+
+Camada 3 — aws ecs wait services-stable
+  → Pipeline aguarda convergência (bloqueante, max ~10min)
+  → Job falha se ECS não estabilizar
+
+Camada 4 — Smoke Test (PRD apenas)
+  → 5 tentativas de curl /actuator/health com 15s de intervalo
+  → Pipeline falha se não receber HTTP 200
+```
+
+```bash
+# Logs em tempo real (CloudWatch)
+aws logs tail /ecs/transaction-api/hml --follow
+
+# Filtrando erros
+aws logs filter-log-events \
+  --log-group-name /ecs/transaction-api/prd \
+  --filter-pattern "ERROR"
+```
+
+---
+
+## ⚠️ Limitações Conhecidas
 
 | Limitação | Impacto | Próximo Passo |
 |---|---|---|
-| Dados em memória | Perda de dados ao reiniciar o container | Adicionar RDS PostgreSQL ou DynamoDB |
-| HTTP (sem TLS) | Tráfego não criptografado no ALB | ACM certificate + HTTPS listener |
-| Sem rate limiting | Vulnerável a abuso de API | API Gateway ou WAF na frente do ALB |
-| Monorepo simples | Não escala para múltiplos serviços | Estrutura multi-projeto com Maven parent POM |
+| Dados em memória | Perda no restart do container | RDS Aurora Serverless v2 |
+| HTTP no ALB (sem TLS) | Tráfego não criptografado | ACM certificate + HTTPS listener |
+| Sem rate limiting | Abuso de API possível | API Gateway WAF + throttling |
+| Sem DAST | Vulnerabilidades em runtime não detectadas | OWASP ZAP no pipeline pós-HML |
 | Sem distributed tracing | Debug de latência limitado | AWS X-Ray ou OpenTelemetry |
-| ALB público em PRD | Surface de ataque maior | API Gateway WAF + ALB interno |
+| Imagem não distroless | Surface de ataque ligeiramente maior | Migrar para `distroless/java17` com health check via exec |
 
-### Com mais tempo, eu implementaria
+## 🚀 Próximos Passos (com mais tempo)
 
-1. **RDS Aurora Serverless v2** para persistência real
-2. **HTTPS com ACM** — certificado gratuito + redirect HTTP→HTTPS
-3. **Auto Scaling** do ECS baseado em CPU/memória (`aws_appautoscaling_*`)
-4. **API Gateway WAF** com rate limiting e regras OWASP
-5. **Dead Letter Queue (SQS)** para transações assíncronas
-6. **Testes de integração** no pipeline (Testcontainers)
-7. **Smoke tests** mais robustos (JMeter/k6 básico)
-8. **SBOM (Software Bill of Materials)** gerado pelo Trivy para compliance
+1. **Rollback automatizado via CloudWatch Alarm** — alarme em taxa de HTTP 5XX > 5% dispara `rollback:prd` automaticamente
+2. **Service Mesh** — AWS App Mesh para controle de tráfego leste-oeste entre microsserviços
+3. **DAST** — OWASP ZAP integrado ao pipeline após deploy em HML
+4. **Auto Scaling** — `aws_appautoscaling_*` baseado em CPU/memória do ECS
+5. **SBOM** — Software Bill of Materials gerado pelo Trivy para compliance
 
 ---
 
-## Estrutura do Repositório
-
-```
-devops-challenge-ecs/
-├── .gitlab-ci.yml              # Pipeline completo (7 stages)
-├── README.md                   # Este arquivo
-├── docker-compose.yml          # Demo local sem AWS
-├── app/
-│   ├── Dockerfile              # Multi-stage: Maven builder → JRE Alpine
-│   ├── pom.xml                 # Spring Boot 3.2 + Actuator + Validation
-│   └── src/
-│       ├── main/java/com/fintech/
-│       │   ├── Application.java
-│       │   ├── controller/TransactionController.java
-│       │   ├── service/TransactionService.java
-│       │   ├── model/{Transaction,TransactionRequest}.java
-│       │   └── exception/{GlobalExceptionHandler,...}.java
-│       ├── main/resources/application.yml
-│       └── test/java/com/fintech/
-│           ├── service/TransactionServiceTest.java    # 8 casos
-│           └── controller/TransactionControllerTest.java  # 6 casos
-└── terraform/
-    ├── modules/
-    │   ├── ecr/    # ECR + lifecycle policy
-    │   ├── ecs/    # Cluster + Task + Service + SSM + CW logs
-    │   ├── alb/    # ALB + Target Group + Health Check
-    │   └── iam/    # OIDC role (GitLab→AWS) + ECS execution role
-    └── environments/
-        ├── hml/    # HML: 1 task, max R$50k, fraud=false
-        └── prd/    # PRD: 2 tasks, max R$100k, fraud=true
-```
-
----
-
-## Referências
-
-- [AWS ECS Fargate — Rolling Update](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-type-ecs.html)
-- [GitLab CI/CD — OIDC with AWS](https://docs.gitlab.com/ee/ci/cloud_services/aws/)
-- [Spring Boot Actuator](https://docs.spring.io/spring-boot/reference/actuator/)
-- [Trivy — Aqua Security](https://github.com/aquasecurity/trivy)
-- [Semgrep Rules for Java](https://semgrep.dev/p/java)
-
----
-
-*Rodrigo Souza · [github.com/rlsouza-cyber](https://github.com/rlsouza-cyber) · DevOps Challenge 2026*
+*Desenvolvido por [Rodrigo Souza](https://github.com/rlsouza-cyber) · DevOps Engineering Challenge 2026*
