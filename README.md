@@ -114,6 +114,199 @@ curl -X DELETE http://localhost:8080/api/v1/transactions/{id}
 
 ---
 
+## 🏗️ Arquitetura da Solução & Infraestrutura
+
+A arquitetura da plataforma foi desenhada seguindo as melhores práticas de segurança, isolamento de rede e resiliência na AWS, utilizando serviços *serverless* para otimização de custos e facilidade de manutenção.
+
+### 📊 Diagrama de Arquitetura (Draw.io)
+
+Para visualizar ou editar o diagrama de arquitetura interativamente:
+
+1. Acesse o [Draw.io](https://app.diagrams.net/)
+2. Vá em **File → Open from → URL** e cole: [https://raw.githubusercontent.com/rlsouza-cyber/devops-challenge-ecs/main/ARCHITECTURE.xml](https://raw.githubusercontent.com/rlsouza-cyber/devops-challenge-ecs/main/ARCHITECTURE.xml)
+
+**Ou copie o XML abaixo e importe em Draw.io:**
+
+<details>
+<summary><strong>📋 XML do Diagrama (Clique para expandir)</strong></summary>
+
+```xml
+<mxfile host="app.diagrams.net" version="28.2.0">
+  <diagram name="Arquitetura AWS - ECS Fargate Platform" id="ECS-Fargate-Architecture">
+    <mxGraphModel dx="1422" dy="798" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        
+        <!-- Região Principal da AWS VPC -->
+        <mxCell id="ecs-vpc" value="AWS Cloud - VPC (Fintech / DevOps Platform)" style="rounded=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontFamily=Verdana;fontStyle=1;align=left;verticalAlign=top;spacingLeft=15;spacingTop=10;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="40" width="1080" height="720" as="geometry" />
+        </mxCell>
+        
+        <!-- Subnet Pública -->
+        <mxCell id="ecs-public-subnet" value="Public Subnet" style="rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;fontStyle=1;align=left;verticalAlign=top;spacingLeft=15;spacingTop=10;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="100" width="1000" height="180" as="geometry" />
+        </mxCell>
+        
+        <!-- Componentes da Subnet Pública -->
+        <mxCell id="node-route53" value="Amazon Route 53" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3E;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;whiteSpace=wrap;shape=mxgraph.aws4.route_53;" vertex="1" parent="1">
+          <mxGeometry x="160" y="150" width="60" height="60" as="geometry" />
+        </mxCell>
+        
+        <mxCell id="node-alb" value="Application Load Balancer&#xa;(ALB)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3E;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;whiteSpace=wrap;shape=mxgraph.aws4.application_load_balancer;" vertex="1" parent="1">
+          <mxGeometry x="340" y="150" width="60" height="60" as="geometry" />
+        </mxCell>
+        
+        <!-- Subnet Privada -->
+        <mxCell id="ecs-private-subnet" value="Private Subnet (Isolated)" style="rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;align=left;verticalAlign=top;spacingLeft=15;spacingTop=10;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="80" y="320" width="1000" height="400" as="geometry" />
+        </mxCell>
+        
+        <!-- AWS ECS Cluster Boundary -->
+        <mxCell id="cluster-ecs-boundary" value="AWS ECS Cluster (Fargate Compute)" style="rounded=1;arcSize=20;dashed=1;fillColor=none;strokeColor=#ff8000;strokeWidth=2;fontStyle=1;align=center;verticalAlign=top;spacingTop=5;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="280" y="360" width="560" height="180" as="geometry" />
+        </mxCell>
+        
+        <!-- Task 1 (Spring Boot) -->
+        <mxCell id="node-ecs-task-1" value="Java Spring Boot App&#xa;(Task Definition - Instância 1)&#xa;• /actuator/health&#xa;• /actuator/info" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontStyle=0;align=center;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="320" y="420" width="220" height="80" as="geometry" />
+        </mxCell>
+        
+        <!-- Task 2 (Spring Boot) -->
+        <mxCell id="node-ecs-task-2" value="Java Spring Boot App&#xa;(Task Definition - Instância 2)&#xa;• /actuator/health&#xa;• /actuator/info" style="rounded=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontStyle=0;align=center;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="580" y="420" width="220" height="80" as="geometry" />
+        </mxCell>
+        
+        <!-- Gerenciamento de Configuração Externa -->
+        <mxCell id="node-ssm" value="AWS SSM&#xa;Parameter Store&#xa;(Configurações/Segredos)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3E;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;whiteSpace=wrap;shape=mxgraph.aws4.ssm_parameter_store;" vertex="1" parent="1">
+          <mxGeometry x="140" y="590" width="60" height="60" as="geometry" />
+        </mxCell>
+        
+        <!-- Observabilidade -->
+        <mxCell id="node-cloudwatch" value="Amazon&#xa;CloudWatch&#xa;(Logs &amp; Alertas)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3E;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;whiteSpace=wrap;shape=mxgraph.aws4.cloudwatch;" vertex="1" parent="1">
+          <mxGeometry x="400" y="590" width="60" height="60" as="geometry" />
+        </mxCell>
+        
+        <mxCell id="node-prometheus" value="Prometheus &amp;&#xa;Grafana Metrics" style="rounded=1;fillColor=#ffe6cc;strokeColor=#d79b00;align=center;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="560" y="595" width="150" height="55" as="geometry" />
+        </mxCell>
+        
+        <!-- Registro de Imagens (CI/CD Destino) -->
+        <mxCell id="node-ecr" value="Amazon ECR&#xa;(Docker Registry)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3E;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;whiteSpace=wrap;shape=mxgraph.aws4.elastic_container_registry;" vertex="1" parent="1">
+          <mxGeometry x="940" y="420" width="60" height="60" as="geometry" />
+        </mxCell>
+        
+        <!-- Fluxos de Conexão (Setas) -->
+        <mxCell id="edge-r53-to-alb" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;strokeColor=#1A1A1A;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="node-route53" target="node-alb">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        
+        <mxCell id="edge-alb-to-task1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;strokeColor=#0066CC;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="node-alb" target="node-ecs-task-1">
+          <mxGeometry relative="1" as="geometry">
+            <Array points="370,250 430,250" />
+          </mxGeometry>
+        </mxCell>
+        
+        <mxCell id="edge-alb-to-task2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;strokeColor=#0066CC;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="node-alb" target="node-ecs-task-2">
+          <mxGeometry relative="1" as="geometry">
+            <Array points="370,250 690,250" />
+          </mxGeometry>
+        </mxCell>
+        
+        <!-- Leituras Externa do SSM (Config fora da Imagem) -->
+        <mxCell id="edge-task1-ssm" value="Injeta Config" style="edgeStyle=straightLine;dashed=1;html=1;strokeWidth=1.5;strokeColor=#B30000;endArrow=classic;exitX=0;exitY=0.75;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="node-ecs-task-1" target="node-ssm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        
+        <mxCell id="edge-task2-ssm" style="edgeStyle=straightLine;dashed=1;html=1;strokeWidth=1.5;strokeColor=#B30000;endArrow=classic;exitX=0;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="node-ecs-task-2" target="node-ssm">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- Monitoramento / Logs -->
+        <mxCell id="edge-task1-cw" style="edgeStyle=straightLine;html=1;strokeWidth=1;strokeColor=#666666;endArrow=open;exitX=0.5;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" source="node-ecs-task-1" target="node-cloudwatch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        
+        <mxCell id="edge-task2-cw" style="edgeStyle=straightLine;html=1;strokeWidth=1;strokeColor=#666666;endArrow=open;exitX=0.25;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" source="node-ecs-task-2" target="node-cloudwatch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        
+        <!-- Deployment Image Pull -->
+        <mxCell id="edge-ecr-to-cluster" value="Image Pull (OIDC)" style="edgeStyle=orthogonalEdgeStyle;dashed=1;html=1;strokeWidth=1.5;strokeColor=#009900;endArrow=block;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="node-ecr" target="cluster-ecs-boundary">
+          <mxGeometry x="-0.1429" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
+```
+
+</details>
+
+### 🧠 Decisões de Design & Justificativas Técnicas
+
+**AWS ECS Fargate** foi escolhido como a plataforma de computação central por ser um mecanismo *serverless* e seguro para orquestração de containers. Elimina a necessidade de provisionar, configurar ou escalar clusters de instâncias EC2, reduzindo a sobrecarga operacional e garantindo isolamento a nível de kernel para cada Task.
+
+**Segurança de Segredos (AWS SSM Parameter Store):** Em conformidade com as melhores práticas de segurança, nenhuma senha, string de conexão ou flag sensível é armazenada na imagem Docker ou repositório. O Spring Boot consome essas variáveis em tempo de execução injetadas diretamente pelo Parameter Store:
+
+```
+/fintech/hml/transaction/max-amount      → R$ 50.000
+/fintech/prd/transaction/max-amount      → R$ 100.000
+/fintech/{env}/feature/fraud-check       → true / false
+```
+
+**Roteamento e Alta Disponibilidade:** O **Application Load Balancer (ALB)** distribui o tráfego de entrada de forma resiliente entre as Tasks ativas. Utiliza o endpoint `/actuator/health` como health check para garantir que requisições só cheguem a instâncias totalmente saudáveis. Estratégia de deployment:
+
+- **HML:** 1 task (economia de custos, testes rápidos)
+- **PRD:** 2 tasks (alta disponibilidade, zero-downtime deployment com Rolling Update)
+
+### 📊 Estratégia de Monitoramento e Observabilidade
+
+A visibilidade e saúde da aplicação são monitoradas através de uma abordagem híbrida consultiva:
+
+#### 1️⃣ Amazon CloudWatch (Infraestrutura & Logs)
+
+- **Log Aggregation:** Centraliza todas as saídas (`stdout`/`stderr`) das aplicações Java Spring Boot enviadas nativamente pelas Tasks do Fargate usando o driver `awslogs`.
+- **Métricas de Recursos:** Coleta dados vitais de infraestrutura em tempo real:
+  - CPU e Memória utilizada por Task
+  - Volume de requisições rejeitadas (erros 5XX) no ALB
+  - Taxa de sucesso/falha nas integrações
+
+#### 2️⃣ Prometheus & Grafana (Métricas de Aplicação)
+
+- **Application Metrics Scraping:** O Prometheus realiza coletas periódicas (default: 15s) no endpoint `/actuator/prometheus` disponibilizado pelo Spring Boot Actuator.
+- **Métricas Coletadas:**
+  - Saúde da JVM: Memory Pools, Garbage Collection, Threads ativas
+  - Latência de requisições HTTP por rota e método (p50, p95, p99)
+  - Taxa de throughput de transações processadas
+  - Pool de conexões e timeouts
+- **Grafana Dashboards:** Consolida os dados em painéis visuais ricos para:
+  - Monitorar comportamento em picos de tráfego
+  - Identificar gargalos de código de forma preditiva
+  - Alertas automáticos em anomalias (spike de latência, memory leak)
+
+#### 3️⃣ Health Checks em 4 Camadas
+
+```
+┌─────────────────────────────────────────────────────────┐
+│ Layer 4: Smoke Test (PRD) — Validação Pós-Deploy       │
+│ curl /actuator/health (5 retry, 15s interval)           │
+├─────────────────────────────────────────────────────────┤
+│ Layer 3: ECS Service Stabilization — Pipeline Blocker   │
+│ aws ecs wait services-stable (timeout 10 min)           │
+├─────────────────────────────────────────────────────────┤
+│ Layer 2: ALB Target Group Health Check                  │
+│ path=/actuator/health | interval=15s | threshold=2     │
+├─────────────────────────────────────────────────────────┤
+│ Layer 1: Docker HEALTHCHECK                             │
+│ interval=30s | timeout=5s | retries=3                  │
+└─────────────────────────────────────────────────────────┘
+```
+
+---
+
 ## 🏗️ Architectural Decisions & Trade-offs
 
 ### 🔄 Deployment Strategy: ECS Rolling Update
