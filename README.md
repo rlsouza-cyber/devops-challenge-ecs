@@ -42,7 +42,19 @@ This repository contains the infrastructure and pipeline automation for deployin
 
 ---
 
-## 🛠️ Setup Instructions
+## � Documentation
+
+Comprehensive guides for architecture, deployment, and monitoring:
+
+| Document | Purpose |
+|----------|---------|
+| [docs/ARCHITECTURE.xml](docs/ARCHITECTURE.xml) | AWS ECS Fargate infrastructure diagram (Draw.io compatible) |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Step-by-step deployment runbook (HML/PRD) + troubleshooting + rollback strategy |
+| [docs/MONITORING.md](docs/MONITORING.md) | Observability strategy: 4-layer health checks, Prometheus metrics, Grafana dashboards, CloudWatch alarms |
+
+---
+
+## �🛠️ Setup Instructions
 
 ### Prerequisites
 
@@ -120,12 +132,17 @@ A arquitetura da plataforma foi desenhada seguindo as melhores práticas de segu
 
 ### 📊 Diagrama de Arquitetura (Draw.io)
 
+**Arquivo:** [docs/ARCHITECTURE.xml](docs/ARCHITECTURE.xml)
+
 Para visualizar ou editar o diagrama de arquitetura interativamente:
 
 1. Acesse o [Draw.io](https://app.diagrams.net/)
-2. Vá em **File → Open from → URL** e cole: [https://raw.githubusercontent.com/rlsouza-cyber/devops-challenge-ecs/main/ARCHITECTURE.xml](https://raw.githubusercontent.com/rlsouza-cyber/devops-challenge-ecs/main/ARCHITECTURE.xml)
+2. Vá em **File → Open from → URL** e cole: 
+   ```
+   https://raw.githubusercontent.com/rlsouza-cyber/devops-challenge-ecs/main/docs/ARCHITECTURE.xml
+   ```
 
-**Ou copie o XML abaixo e importe em Draw.io:**
+**Ou copie o arquivo e importe em Draw.io:**
 
 <details>
 <summary><strong>📋 XML do Diagrama (Clique para expandir)</strong></summary>
