@@ -19,6 +19,16 @@ management:
     env:
       enabled: true
 
+# SpringDoc / Swagger UI
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui
+    operationsSorter: method
+    tagsSorter: alpha
+    try-it-out-enabled: true
+
 info:
   app:
     name: ${spring.application.name}
