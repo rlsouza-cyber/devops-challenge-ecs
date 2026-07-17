@@ -1,0 +1,15 @@
+# Grafana Dashboards Provisioning
+# Location: monitoring/grafana-provisioning.yml
+# Automatically loads dashboards on Grafana startup
+
+apiVersion: 1
+
+providers:
+  - name: 'Transaction API Dashboards'
+    orgId: 1
+    folder: 'Application Monitoring'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/provisioning/dashboards

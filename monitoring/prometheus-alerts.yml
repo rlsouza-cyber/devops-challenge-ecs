@@ -1,0 +1,193 @@
+# Prometheus Alert Rules
+# Location: monitoring/prometheus-alerts.yml
+# Evaluated every 15 seconds by Prometheus
+
+groups:
+  - name: transaction_api_alerts
+    interval: 15s
+    rules:
+      # === JVM Alerts ===
+      - alert: HighJVMHeapUsage
+        expr: 'jvm_memory_usage_percent{area="heap"} > 85'
+        for: 2m
+        labels:
+          severity: warning
+          component: jvm
+        annotations:
+          summary: "High JVM Heap Usage ({{ $value | humanizePercentage }})"
+          description: "JVM heap usage is above 85% on {{ $labels.instance }}"
+          runbook: "docs/MONITORING.md#troubleshooting-high-memory"
+
+      - alert: CriticalJVMHeapUsage
+        expr: 'jvm_memory_usage_percent{area="heap"} > 95'
+        for: 1m
+        labels:
+          severity: critical
+          component: jvm
+        annotations:
+          summary: "CRITICAL: JVM Heap Usage at {{ $value | humanizePercentage }}"
+          description: "Immediate action required: {{ $labels.instance }} JVM heap critically high"
+          action: "Restart task or scale up immediately"
+
+      - alert: HighGCPauseTime
+        expr: 'rate(jvm_gc_pause_seconds_sum[5m]) > 0.5'
+        for: 3m
+        labels:
+          severity: warning
+          component: jvm
+        annotations:
+          summary: "High GC Pause Time ({{ $value }}s/min)"
+          description: "GC is pausing the application frequently on {{ $labels.instance }}"
+
+      # === HTTP/Application Alerts ===
+      - alert: HighErrorRate
+        expr: 'rate(http_server_requests_seconds_count{status=~"5.."}[5m]) > 0.01'
+        for: 2m
+        labels:
+          severity: warning
+          component: http
+        annotations:
+          summary: "High Error Rate ({{ $value | humanizePercentage }})"
+          description: "HTTP 5xx error rate > 1% on {{ $labels.instance }}"
+
+      - alert: CriticalErrorRate
+        expr: 'rate(http_server_requests_seconds_count{status=~"5.."}[1m]) > 0.05'
+        for: 1m
+        labels:
+          severity: critical
+          component: http
+        annotations:
+          summary: "CRITICAL: Error Rate at {{ $value | humanizePercentage }}"
+          description: "Application experiencing cascade failures: {{ $labels.instance }}"
+          action: "Trigger immediate rollback procedure"
+
+      - alert: HighLatencyP95
+        expr: 'histogram_quantile(0.95, rate(http_server_requests_seconds_bucket[5m])) > 1.0'
+        for: 3m
+        labels:
+          severity: warning
+          component: http
+        annotations:
+          summary: "High Latency P95 ({{ $value }}s)"
+          description: "95th percentile response time > 1s on {{ $labels.instance }}"
+
+      - alert: HighLatencyP99
+        expr: 'histogram_quantile(0.99, rate(http_server_requests_seconds_bucket[5m])) > 2.0'
+        for: 2m
+        labels:
+          severity: critical
+          component: http
+        annotations:
+          summary: "CRITICAL: Latency P99 at {{ $value }}s"
+          description: "99th percentile response time > 2s indicates performance degradation"
+
+      # === Throughput/Connection Alerts ===
+      - alert: LowThroughput
+        expr: 'rate(http_server_requests_seconds_count[5m]) < 1'
+        for: 5m
+        labels:
+          severity: warning
+          component: throughput
+        annotations:
+          summary: "Low Request Throughput ({{ $value }} req/s)"
+          description: "Application receiving < 1 request/sec, possible network issue"
+
+      - alert: TooManyConnections
+        expr: 'process_open_fds > 900'
+        for: 2m
+        labels:
+          severity: warning
+          component: system
+        annotations:
+          summary: "High File Descriptor Count ({{ $value }})"
+          description: "Process has many open connections/files on {{ $labels.instance }}"
+
+      # === Business Logic Alerts ===
+      - alert: HighTransactionCancelRate
+        expr: 'rate(http_server_requests_seconds_count{uri="/api/v1/transactions/{id}/cancel"}[5m]) > 0.1'
+        for: 3m
+        labels:
+          severity: warning
+          component: business
+        annotations:
+          summary: "High Transaction Cancel Rate ({{ $value }} cancel/s)"
+          description: "Unusual number of cancellations detected"
+
+      - alert: LargeTransactionAttempt
+        expr: 'increase(transaction_amount_total[1h]) > 1000000'
+        for: 1m
+        labels:
+          severity: warning
+          component: business
+        annotations:
+          summary: "Large Transaction Detected ({{ $value }})"
+          description: "Transaction amount exceeds normal threshold, fraud check recommended"
+
+      # === Infrastructure Alerts ===
+      - alert: ApplicationDown
+        expr: 'up{job="transaction-api"} == 0'
+        for: 30s
+        labels:
+          severity: critical
+          component: infrastructure
+        annotations:
+          summary: "CRITICAL: Application {{ $labels.instance }} is DOWN"
+          description: "Prometheus cannot reach the application endpoint"
+          action: "Check ECS task status, container logs, ALB health"
+
+      - alert: PrometheusDown
+        expr: 'up{job="prometheus"} == 0'
+        for: 30s
+        labels:
+          severity: critical
+          component: monitoring
+        annotations:
+          summary: "CRITICAL: Prometheus is DOWN"
+          description: "Monitoring system is not operational"
+
+      # === Resource Alerts ===
+      - alert: HighCPUUsage
+        expr: 'process_cpu_usage > 0.80'
+        for: 3m
+        labels:
+          severity: warning
+          component: cpu
+        annotations:
+          summary: "High CPU Usage ({{ $value | humanizePercentage }})"
+          description: "Process CPU usage > 80% on {{ $labels.instance }}"
+
+      - alert: HighThreadCount
+        expr: 'jvm_threads_live_threads > 200'
+        for: 2m
+        labels:
+          severity: warning
+          component: jvm
+        annotations:
+          summary: "High Thread Count ({{ $value }} threads)"
+          description: "Application thread pool may be exhausted on {{ $labels.instance }}"
+
+# Recording Rules (for dashboard performance)
+  - name: transaction_api_recording_rules
+    interval: 15s
+    rules:
+      # Request rate by status
+      - record: http:request:rate5m:by_status
+        expr: 'rate(http_server_requests_seconds_count[5m]) by (status)'
+
+      # Error percentage
+      - record: http:error:percentage:rate5m
+        expr: '100 * (rate(http_server_requests_seconds_count{status=~"5.."}[5m]) / rate(http_server_requests_seconds_count[5m]))'
+
+      # Latency percentiles
+      - record: http:latency:p50:rate5m
+        expr: 'histogram_quantile(0.50, rate(http_server_requests_seconds_bucket[5m]))'
+
+      - record: http:latency:p95:rate5m
+        expr: 'histogram_quantile(0.95, rate(http_server_requests_seconds_bucket[5m]))'
+
+      - record: http:latency:p99:rate5m
+        expr: 'histogram_quantile(0.99, rate(http_server_requests_seconds_bucket[5m]))'
+
+      # Memory usage percentage
+      - record: jvm:memory:usage:percentage
+        expr: '100 * (jvm_memory_used_bytes / jvm_memory_max_bytes)'

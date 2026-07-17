@@ -1,0 +1,26 @@
+# Grafana Datasources Provisioning
+# Location: monitoring/grafana-datasources.yml
+# Automatically configures Prometheus as datasource on Grafana startup
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    version: 1
+    jsonData:
+      timeInterval: 15s
+      queryTimeout: 60s
+    secureJsonData:
+      tlsSkipVerify: true
+
+  - name: AlertManager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    isDefault: false
+    editable: true

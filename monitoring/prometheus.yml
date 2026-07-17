@@ -1,0 +1,59 @@
+# Prometheus Configuration for Transaction API Monitoring
+# Location: monitoring/prometheus.yml
+# Usage: docker-compose -f docker-compose-monitoring.yml up
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: 'transaction-api-monitor'
+    environment: '{{ environment }}'
+
+# Alertmanager configuration
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+# Load rules once and periodically evaluate them
+rule_files:
+  - 'prometheus-alerts.yml'
+
+# Scrape configurations
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Transaction API Application (Spring Boot Actuator)
+  - job_name: 'transaction-api'
+    metrics_path: '/actuator/prometheus'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['transaction-api:8080']
+        labels:
+          instance: 'app-primary'
+          service: 'transaction-api'
+          environment: 'monitoring'
+
+  # Alertmanager monitoring
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:9093']
+
+  # Grafana monitoring
+  - job_name: 'grafana'
+    static_configs:
+      - targets: ['grafana:3000']
+
+# Remote storage configuration (optional - for long-term storage)
+# remote_write:
+#   - url: "http://remote-storage:9009/api/v1/push"
+#     queue_config:
+#       max_shards: 200
+#       max_samples_per_send: 10000
+#       capacity: 2500000
